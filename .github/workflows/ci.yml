@@ -42,6 +42,9 @@ jobs:
           cleanup() {
             if [[ -n "${api_pid:-}" ]]; then kill "$api_pid" || true; fi
             if [[ -n "${api2_pid:-}" ]]; then kill "$api2_pid" || true; fi
+            if [[ -n "${demo_pid:-}" ]]; then kill "$demo_pid" || true; fi
+            if [[ -n "${demo2_pid:-}" ]]; then kill "$demo2_pid" || true; fi
+            if [[ -n "${production_pid:-}" ]]; then kill "$production_pid" || true; fi
             docker stop "$pg_container" >/dev/null || true
           }
           trap cleanup EXIT
@@ -65,6 +68,39 @@ jobs:
           SHEPHERDMEET_SECOND_TEST_URL=http://localhost:5210/api python3 tests/scheduling_integration.py
           psql --no-password -f tests/appointment_constraints.sql
 
+          demo_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$demo_password"
+          psql --no-password -v ON_ERROR_STOP=1 -v demo_password="$demo_password" <<'SQL'
+          CREATE ROLE shepherdmeet_demo LOGIN PASSWORD :'demo_password';
+          REVOKE CONNECT ON DATABASE shepherdmeet_test FROM PUBLIC;
+          SQL
+          createdb --no-password --owner=shepherdmeet_demo shepherdmeet_demo_test
+          export ConnectionStrings__DemoConnection="Host=$PGHOST;Port=$PGPORT;Database=shepherdmeet_demo_test;Username=shepherdmeet_demo;Password=$demo_password"
+          demo_api() {
+            env ConnectionStrings__DefaultConnection= Demo__PublicInstance=true \
+              dotnet backend/bin/Release/net8.0/ShepherdMeet.dll "$@"
+          }
+          demo_api --provision-demo
+          demo_api --provision-demo
+          export ConnectionStrings__DefaultConnection= Demo__PublicInstance=true
+          PORT=5211 dotnet backend/bin/Release/net8.0/ShepherdMeet.dll > /tmp/shepherdmeet-demo.log 2>&1 &
+          demo_pid=$!
+          PORT=5212 dotnet backend/bin/Release/net8.0/ShepherdMeet.dll > /tmp/shepherdmeet-demo2.log 2>&1 &
+          demo2_pid=$!
+          export Demo__PublicInstance=false
+          export ConnectionStrings__DefaultConnection="Host=$PGHOST;Port=$PGPORT;Database=$PGDATABASE;Username=$PGUSER;Password=$PGPASSWORD"
+          ASPNETCORE_ENVIRONMENT=Production Demo__Enabled=true PORT=5213 \
+            dotnet backend/bin/Release/net8.0/ShepherdMeet.dll > /tmp/shepherdmeet-production.log 2>&1 &
+          production_pid=$!
+          for port in 5211 5212 5213; do
+            curl --silent --show-error --fail --retry 15 --retry-connrefused --retry-delay 1 "http://localhost:$port/api/health"
+          done
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:5213/api/auth/demo-login)" = 404
+          SHEPHERDMEET_DEMO_TEST_DATABASE=shepherdmeet_demo_test SHEPHERDMEET_SECOND_DEMO_TEST_URL=http://localhost:5212/api \
+            python3 -B tests/demo_integration.py
+          PGDATABASE=shepherdmeet_demo_test PGOPTIONS='-c search_path=demo_workspace_1' \
+            psql --no-password -f tests/appointment_constraints.sql
+
   frontend:
     runs-on: ubuntu-latest
     steps:
@@ -85,6 +121,10 @@ jobs:
       - name: Run tests
         working-directory: ./frontend
         run: npm test -- --watchAll=false --runInBand
+
+      - name: Lint
+        working-directory: ./frontend
+        run: npx --no-install eslint src --ext .js
 
       - name: Build
         working-directory: ./frontend

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import './Login.css';
 import logo from './spsdlogo.png';
 
@@ -26,27 +26,47 @@ const Login = ({ onAuthenticated }) => {
     window.location.href = `${API_URL}/login`;
   };
 
-  const handleDemoLogin = async (role) => {
+  const inFlight = useRef(false);
+  const attemptedLink = useRef(false);
+  const handleDemoLogin = useCallback(async (role) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setDemoLoading(role);
     setError('');
     try {
-      const response = await fetch(`${API_URL}/auth/demo-login`, {
+      await api(options?.publicDemo ? '/auth/public-demo' : '/auth/demo-login', {
         method: 'POST',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ role }),
       });
-      if (!response.ok) throw new Error();
       await onAuthenticated();
-    } catch {
-      setError('Demo sign-in failed. Please try again.');
+    } catch (err) {
+      setError(err.message || 'Demo sign-in failed. Please try again.');
     } finally {
+      inFlight.current = false;
       setDemoLoading(null);
     }
-  };
+  }, [onAuthenticated, options]);
+
+  useEffect(() => {
+    if (!options?.publicDemo || attemptedLink.current) return;
+    const url = new URL(window.location.href);
+    const role = url.searchParams.get('demo');
+    if (role !== 'parishioner' && role !== 'admin') return;
+    attemptedLink.current = true;
+    url.searchParams.delete('demo');
+    window.history.replaceState(window.history.state, '', url);
+    handleDemoLogin(role);
+  }, [options, handleDemoLogin]);
+
+  const showDemo = options?.publicDemo || options?.publicDemoUrl || options?.demoEnabled;
+  const demos = [
+    { role: 'parishioner', title: 'Parishioner', icon: '👤︎', description: 'Book appointments and manage your personal schedule.' },
+    { role: 'admin', title: 'Administrator', icon: '⚙︎', description: 'Manage availability and explore appointment administration.' },
+  ];
 
   return (
-    <section className="login-container" aria-labelledby="sign-in-heading">
+    <section className={showDemo ? "login-container login-with-demo" : "login-container"} aria-labelledby="sign-in-heading">
       <img src={logo} alt="St. Philopater and St. Demiana Church" className="logo" />
       <h1 id="sign-in-heading">Sign in</h1>
       <p className="muted">Schedule a meeting with your parish priest.</p>
@@ -54,7 +74,7 @@ const Login = ({ onAuthenticated }) => {
 
       {!options && !error && <p role="status">Loading sign-in options…</p>}
       {!options && error && <button className="secondary" onClick={() => loadOptions()}>Retry</button>}
-      {options && !options.googleConfigured && !options.demoEnabled && <p>Sign-in is currently unavailable.</p>}
+      {options && !options.googleConfigured && !showDemo && <p>Sign-in is currently unavailable.</p>}
       {options?.googleConfigured && <button className="gsi-material-button" onClick={handleGoogleSignIn}>
         <div className="gsi-material-button-content-wrapper">
           <div className="gsi-material-button-icon">
@@ -76,23 +96,27 @@ const Login = ({ onAuthenticated }) => {
         </div>
       </button>}
 
-      {options?.demoEnabled && <div className="demo-section">
-        {options.googleConfigured && <div className="demo-divider">or try the demo</div>}
-        <button
-          className="demo-button"
-          onClick={() => handleDemoLogin('parishioner')}
-          disabled={demoLoading !== null}
-        >
-          {demoLoading === 'parishioner' ? 'Signing in…' : 'Demo as Parishioner'}
-        </button>
-        <button
-          className="demo-button"
-          onClick={() => handleDemoLogin('admin')}
-          disabled={demoLoading !== null}
-        >
-          {demoLoading === 'admin' ? 'Signing in…' : 'Demo as Priest (Admin)'}
-        </button>
-      </div>}
+      {showDemo && <section className="demo-section" aria-labelledby="explore-heading">
+        <h2 id="explore-heading">Explore ShepherdMeet</h2>
+        <p>Try ShepherdMeet without creating an account.</p>
+        <div className="demo-grid" aria-busy={demoLoading !== null}>
+          {demos.map(({ role, title, icon, description }) => {
+            const label = `Explore as ${title}`;
+            const destination = options.publicDemoUrl && new URL(options.publicDemoUrl);
+            if (destination) destination.searchParams.set('demo', role);
+            return <article className="demo-card" key={role}>
+              <h3><span aria-hidden="true">{icon}</span> {title} Demo</h3>
+              <p>{description}</p>
+              {destination
+                ? <a className="demo-button" href={destination.href}>{label}</a>
+                : <button className="demo-button" disabled={demoLoading !== null}
+                    onClick={() => handleDemoLogin(role)}>{demoLoading === role ? 'Signing in…' : label}</button>}
+            </article>;
+          })}
+        </div>
+        <p className="muted">Demo activity uses fictional data isolated from real appointments.</p>
+        {options.exitUrl && <a href={options.exitUrl}>Return to ShepherdMeet sign-in</a>}
+      </section>}
     </section>
   );
 };

@@ -35,7 +35,7 @@ export default function UserForm({ profile }) {
   const daySlots = (slots || []).filter((slot) => slot.startDate === day);
 
   return <>
-    <header className="page-heading"><div><h1>Book a meeting</h1><p>30 minutes with Father Danial</p></div></header>
+    <header className="page-heading"><div><h1>Book a meeting</h1><p>{profile.isPublicDemo ? '30-minute demo appointment' : '30 minutes with Father Danial'}</p></div></header>
     <div className="booking-layout panel">
       <section className="booking-calendar" aria-label="Choose a date">
         <div className="calendar-toolbar">
@@ -58,7 +58,7 @@ export default function UserForm({ profile }) {
               onClick={() => { setDay(date); setSelected(null); }}>{i + 1}</button>;
           })}
         </div>}
-        <p className="booking-location muted">{CHURCH}</p>
+        <p className="booking-location muted">{profile.isPublicDemo ? 'Demo parish office' : CHURCH}</p>
       </section>
       <section className="booking-times" aria-labelledby="booking-times-heading">
         <h2 id="booking-times-heading">Appointment times</h2>

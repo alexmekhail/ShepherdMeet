@@ -29,8 +29,8 @@ export default function ConfirmationPage({ profile }) {
   return <>
     <header className="page-heading"><div><h1>Review appointment</h1><p>Check the details before confirming.</p></div></header>
     <section className="panel details-panel">
-      <h2>Meeting with Father Danial</h2>
-      <p className="muted">{CHURCH}</p>
+      <h2>{profile.isPublicDemo ? 'Demo appointment' : 'Meeting with Father Danial'}</h2>
+      <p className="muted">{profile.isPublicDemo ? 'Demo parish office' : CHURCH}</p>
       <p>{dateLabel(slot.startDate)} · {slotLabel(slot)}</p>
       <p className="muted">{profile.timeZone}</p>
       {error && <p role="alert" className="error">{error}</p>}

@@ -11,6 +11,7 @@ export default function Dashboard({ profile }) {
   const upcoming = (appointments || []).filter((item) => item.startUtc
     ? Date.parse(item.startUtc) >= Date.now() : item.date >= today);
   const past = (appointments || []).filter((item) => !upcoming.includes(item)).reverse();
+  const managesDemo = profile.isAdmin && profile.isPublicDemo;
   const path = profile.isAdmin ? '/availability' : '/book';
 
   function load(signal) {
@@ -43,7 +44,7 @@ export default function Dashboard({ profile }) {
   function list(items, canCancel) {
     return <ul className="appointment-list">{items.map((item) => (
       <li key={item.id}>
-        <div><strong>{dateLabel(item.date)}</strong><div className="muted">{item.time} · {item.location}</div></div>
+        <div><strong>{dateLabel(item.date)}</strong><div className="muted">{managesDemo && <>{item.name} · </>}{item.time} · {item.location}</div></div>
         {canCancel && <div className="appointment-actions">
           <span className="status">Confirmed</span>
           {cancelId === item.id ? <>
@@ -57,7 +58,7 @@ export default function Dashboard({ profile }) {
 
   return <>
     <header className="page-heading">
-      <div><h1>Appointments</h1><p>{profile.isAdmin ? 'View your appointments and manage the church schedule.' : 'View and manage your meetings with Father Danial.'}</p></div>
+      <div><h1>Appointments</h1><p>{managesDemo ? 'Review fictional appointments and manage availability.' : profile.isAdmin ? 'View your appointments and manage the church schedule.' : profile.isPublicDemo ? 'View and manage your fictional meetings.' : 'View and manage your meetings with Father Danial.'}</p></div>
       <Link className="button" to={path}>{profile.isAdmin ? 'Manage availability' : 'Book a meeting'}</Link>
     </header>
     {error && <p role="alert" className="error">{error} <button className="secondary" onClick={() => load()}>Reload appointments</button></p>}

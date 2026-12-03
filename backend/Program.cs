@@ -8,6 +8,8 @@ using MinimalApiProject.Models;
 using System.Globalization;
 using System.Security.Claims;
 using Npgsql;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -31,16 +33,62 @@ builder.Services.AddCors(options =>
         });
 });
 
-builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseNpgsql(BuildPostgresConnectionString(builder.Configuration.GetConnectionString("DefaultConnection"))));
+var publicDemo = builder.Configuration.GetValue("Demo:PublicInstance", false);
+var publicDemoUrl = ReadDemoUrl("Demo:PublicUrl");
+var productionUrl = ReadDemoUrl("Demo:ExitUrl");
 
-// Persist DataProtection keys (which encrypt/sign the auth cookie) to
-// Postgres instead of the default per-instance ephemeral storage — without
-// this, a cookie issued by one container instance fails to validate on
-// another once the platform scales out or recycles an instance.
-builder.Services.AddDataProtection()
-    .PersistKeysToDbContext<AppDbContext>()
-    .SetApplicationName("ShepherdMeet");
+string? ReadDemoUrl(string key)
+{
+    var value = builder.Configuration[key];
+    if (string.IsNullOrWhiteSpace(value)) return null;
+    if (Uri.TryCreate(value, UriKind.Absolute, out var uri)
+        && (uri.Scheme == Uri.UriSchemeHttps || (uri.IsLoopback && uri.Scheme == Uri.UriSchemeHttp))
+        && uri.AbsolutePath == "/" && uri.Query == "" && uri.Fragment == "" && uri.UserInfo == "")
+        return uri.AbsoluteUri;
+    throw new InvalidOperationException($"{key} must be a web origin.");
+}
+DemoWorkspaces? workspaces = null;
+
+if (publicDemo)
+{
+    // A demo instance has no production connection or credentials.
+    if (!string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("DefaultConnection")))
+        throw new InvalidOperationException("A public demo instance cannot configure DefaultConnection.");
+
+    var demoConnection = new NpgsqlConnectionStringBuilder(
+        BuildPostgresConnectionString(builder.Configuration.GetConnectionString("DemoConnection")));
+    if (string.IsNullOrWhiteSpace(demoConnection.Database) || demoConnection.Database is "postgres" or "template0" or "template1")
+        throw new InvalidOperationException("A dedicated demo database is required.");
+    demoConnection.SearchPath = "demo_control";
+    // Registry locks and schema selection require session semantics.
+    demoConnection.Multiplexing = false;
+    demoConnection.NoResetOnClose = false;
+    demoConnection.MaxPoolSize = 24;
+    workspaces = new DemoWorkspaces(demoConnection.ConnectionString);
+    builder.Services.AddScoped<DemoWorkspaceScope>();
+    builder.Services.AddDbContext<AppDbContext>((services, options) =>
+        workspaces.Configure(options, services.GetRequiredService<DemoWorkspaceScope>().Slot));
+    builder.Services.AddDbContext<DemoKeyContext>(options => options.UseNpgsql(demoConnection.ConnectionString));
+    builder.Services.AddDataProtection().PersistKeysToDbContext<DemoKeyContext>()
+        .SetApplicationName("ShepherdMeet.PublicDemo");
+    builder.Services.AddRateLimiter(options =>
+    {
+        options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+        options.AddFixedWindowLimiter("public-demo-start", limiter =>
+        {
+            limiter.PermitLimit = 24;
+            limiter.Window = TimeSpan.FromMinutes(1);
+        });
+    });
+}
+else
+{
+    builder.Services.AddDbContext<AppDbContext>(options =>
+        options.UseNpgsql(BuildPostgresConnectionString(builder.Configuration.GetConnectionString("DefaultConnection"))));
+
+    builder.Services.AddDataProtection().PersistKeysToDbContext<AppDbContext>()
+        .SetApplicationName("ShepherdMeet");
+}
 
 // Neon (and most managed Postgres providers) hand out a postgres:// URI;
 // Npgsql wants a key=value connection string, so convert when needed.
@@ -75,8 +123,9 @@ static string BuildPostgresConnectionString(string? raw)
 
 var googleClientId = builder.Configuration["Authentication:Google:ClientId"];
 var googleClientSecret = builder.Configuration["Authentication:Google:ClientSecret"];
-var demoEnabled = builder.Configuration.GetValue("Demo:Enabled", builder.Environment.IsDevelopment());
-var googleConfigured = !string.IsNullOrWhiteSpace(googleClientId) && !string.IsNullOrWhiteSpace(googleClientSecret);
+var demoEnabled = !publicDemo && builder.Environment.IsDevelopment()
+    && builder.Configuration.GetValue("Demo:Enabled", true);
+var googleConfigured = !publicDemo && !string.IsNullOrWhiteSpace(googleClientId) && !string.IsNullOrWhiteSpace(googleClientSecret);
 
 var authBuilder = builder.Services.AddAuthentication(options =>
 {
@@ -88,6 +137,18 @@ var authBuilder = builder.Services.AddAuthentication(options =>
 .AddCookie(options =>
 {
     options.Cookie.HttpOnly = true;
+    if (publicDemo)
+    {
+        options.Cookie.Name = builder.Environment.IsDevelopment() ? "ShepherdMeet.Demo" : "__Host-ShepherdMeet.Demo";
+        options.Cookie.Path = "/";
+        options.ExpireTimeSpan = DemoWorkspaces.Lifetime;
+        options.SlidingExpiration = false;
+        options.Events.OnRedirectToLogin = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return Task.CompletedTask;
+        };
+    }
     options.Events.OnValidatePrincipal = async context =>
     {
         var email = context.Principal?.FindFirstValue(ClaimTypes.Email);
@@ -137,8 +198,17 @@ var scheduling = new Scheduling(app.Configuration["Scheduling:TimeZone"] ?? "Ame
 // startup, so a cold start never blocks on DB schema work): run with
 //   dotnet ShepherdMeet.dll --migrate
 // against the target ConnectionStrings__DefaultConnection.
+if (args.Contains("--provision-demo"))
+{
+    if (workspaces == null) throw new InvalidOperationException("Demo provisioning requires Demo:PublicInstance.");
+    await workspaces.ProvisionAsync(CancellationToken.None);
+    Console.WriteLine("Demo workspaces provisioned.");
+    return;
+}
+
 if (args.Contains("--migrate"))
 {
+    if (publicDemo) throw new InvalidOperationException("Use --provision-demo for a demo instance.");
     using var migrateScope = app.Services.CreateScope();
     var db = migrateScope.ServiceProvider.GetRequiredService<AppDbContext>();
     db.Database.Migrate();
@@ -292,10 +362,15 @@ bool CanManageAccounts(HttpContext context)
         && accountAdminEmails.Contains(email, StringComparer.OrdinalIgnoreCase);
 }
 
+bool IsPublicDemoAdmin(HttpContext ctx) => publicDemo
+    && ctx.User.HasClaim(c => c.Type == DemoWorkspaces.SessionClaim)
+    && ctx.User.HasClaim(DemoWorkspaces.RoleClaim, "admin");
+
 bool IsAdmin(HttpContext ctx)
 {
     if (ctx.User.Identity?.IsAuthenticated != true) return false;
     var email = ctx.User.FindFirstValue(ClaimTypes.Email);
+    if (publicDemo) return IsPublicDemoAdmin(ctx);
     if (ctx.User.HasClaim("shepherdmeet_demo", "true"))
         return demoEnabled && email == "demo.admin@shepherdmeet.app";
     return email != null && adminEmails.Contains(email, StringComparer.OrdinalIgnoreCase);
@@ -325,29 +400,84 @@ app.Use(async (context, next) =>
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
         return;
     }
+    if (publicDemo && !HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method)
+        && !HttpMethods.IsOptions(request.Method)
+        && request.Headers["Sec-Fetch-Site"] is { Count: 1 } fetchSite
+        && fetchSite[0] == "cross-site")
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return;
+    }
     await next(context);
 });
 app.UseAuthentication();
 app.UseAuthorization();
+if (workspaces != null)
+{
+    app.UseRateLimiter();
+    app.Use((context, next) => workspaces.InvokeAsync(context, next));
+}
 
 // Vercel's rewrite sends every public /api/* request to this service as-is
 // (no path-stripping for container-runtime services), so every route below
 // is grouped under /api to match what the browser actually requests.
 var api = app.MapGroup("/api");
 
-api.MapGet("/health", async (AppDbContext db) =>
+if (workspaces is { } demo)
 {
-    try
+    api.MapGet("/health", async (DemoKeyContext keys, CancellationToken cancellation) =>
     {
-        await db.Database.ExecuteSqlRawAsync("SELECT 1");
-        return Results.Ok(new { status = "healthy" });
-    }
-    catch (Exception)
-    {
-        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
-    }
-});
+        await keys.DataProtectionKeys.AsNoTracking().AnyAsync(cancellation);
+        return Results.Ok(new { status = "ok" });
+    });
 
+    api.MapPost("/auth/public-demo", async (HttpContext context, DemoLoginRequest? body, CancellationToken cancellation) =>
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (body?.Role is not ("parishioner" or "admin")) return Results.BadRequest();
+        if (context.User.Identity?.IsAuthenticated == true) return Results.Conflict();
+        var session = await demo.StartAsync(scheduling, cancellation);
+        if (session == null)
+            return Results.Problem("All demo workspaces are busy. Please try again later.", statusCode: 503);
+
+        var email = body.Role == "admin" ? DemoWorkspaces.AdminEmail : DemoWorkspaces.ParishionerEmail;
+        var identity = new ClaimsIdentity(new[]
+        {
+            new Claim(ClaimTypes.Email, email),
+            new Claim(DemoWorkspaces.SessionClaim, session.Value.ToString()),
+            new Claim(DemoWorkspaces.RoleClaim, body.Role)
+        }, CookieAuthenticationDefaults.AuthenticationScheme);
+        await context.SignInAsync(new ClaimsPrincipal(identity), new AuthenticationProperties
+        {
+            ExpiresUtc = DateTimeOffset.UtcNow + DemoWorkspaces.Lifetime
+        });
+        return Results.NoContent();
+    }).RequireRateLimiting("public-demo-start");
+
+    api.MapPost("/auth/demo-reset", async (DemoWorkspaceScope scope, CancellationToken cancellation) =>
+    {
+        await demo.ResetAsync(scope.Slot, scheduling, cancellation);
+        return Results.NoContent();
+    });
+}
+else
+{
+    api.MapGet("/health", async (AppDbContext db) =>
+    {
+        try
+        {
+            await db.Database.ExecuteSqlRawAsync("SELECT 1");
+            return Results.Ok(new { status = "healthy" });
+        }
+        catch (Exception)
+        {
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+    });
+
+}
+
+if (demoEnabled)
 api.MapPost("/auth/demo-login", async (HttpContext context, AppDbContext db, DemoLoginRequest? body) =>
 {
     if (!demoEnabled) return Results.NotFound();
@@ -416,6 +546,8 @@ api.MapPost("/priestavailabilities", async (AvailabilityRequest request, HttpCon
     if (request.StartDate == default || request.EndDate < request.StartDate
         || request.EndDate.DayNumber - request.StartDate.DayNumber > 365
         || request.EndDate.Year >= 9999 || days.Length == 0
+        || (publicDemo && (request.StartDate < DateOnly.FromDateTime(scheduling.Today)
+            || request.EndDate > DateOnly.FromDateTime(scheduling.Today.AddDays(60))))
         || days.Any(day => !Enum.GetNames<DayOfWeek>().Contains(day))
         || request.StartTime < TimeSpan.Zero || request.EndTime > TimeSpan.FromDays(1)
         || request.StartTime >= request.EndTime
@@ -569,7 +701,7 @@ api.MapPost("/appointments", async (AppointmentRequest request, HttpContext cont
     {
         UserID = user.ID,
         Name = (user.FirstName + " " + user.LastName).Trim(),
-        Location = Scheduling.Church,
+        Location = publicDemo ? "Demo parish office" : Scheduling.Church,
         Date = date,
         Time = slot.StartDate.ToString("h:mm tt", CultureInfo.InvariantCulture) + " – "
             + slot.EndDate.ToString("h:mm tt", CultureInfo.InvariantCulture),
@@ -597,7 +729,8 @@ api.MapDelete("/appointments/{id:int}", async (int id, HttpContext context, AppD
     var user = await CurrentUser(context, db, cancellation);
     if (user == null) return Results.Unauthorized();
     await using var transaction = await Scheduling.LockAsync(db, cancellation);
-    var appointment = await db.Appointments.FirstOrDefaultAsync(a => a.ID == id && a.UserID == user.ID, cancellation);
+    var canManageDemoAppointments = IsPublicDemoAdmin(context);
+    var appointment = await db.Appointments.FirstOrDefaultAsync(a => a.ID == id && (canManageDemoAppointments || a.UserID == user.ID), cancellation);
     if (appointment == null) return Results.NotFound();
     db.Appointments.Remove(appointment);
     await db.SaveChangesAsync(cancellation);
@@ -629,18 +762,25 @@ api.MapGet("/appointments", async (HttpContext context, AppDbContext db) =>
     var user = await db.Users.SingleOrDefaultAsync(u => u.Email == emailClaim);
     if (user == null) return Results.NotFound("User not found.");
 
+    var canManageDemoAppointments = IsPublicDemoAdmin(context);
     var appointments = await db.Appointments
-        .Where(a => a.UserID == user.ID)
+        .Where(a => canManageDemoAppointments || a.UserID == user.ID)
         .OrderBy(a => a.Date)
         .ThenBy(a => a.Time)
         .ToListAsync();
     return Results.Ok(appointments);
 });
 
-api.MapGet("/auth/options", () => Results.Ok(new { demoEnabled, googleConfigured }));
+api.MapGet("/auth/options", () => Results.Ok(new
+{
+    demoEnabled, googleConfigured, publicDemo, publicDemoUrl = publicDemo ? null : publicDemoUrl,
+    exitUrl = publicDemo ? productionUrl : null
+}));
 
 api.MapPost("/logout", async (HttpContext context) =>
 {
+    if (workspaces != null && Guid.TryParse(context.User.FindFirstValue(DemoWorkspaces.SessionClaim), out var session))
+        await workspaces.ExitAsync(session, context.RequestAborted);
     await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
     return Results.Ok();
 });
@@ -717,7 +857,9 @@ api.MapGet("/profile", async (HttpContext context, AppDbContext db) =>
         FirstName = user.FirstName,
         LastName = user.LastName,
         IsAdmin = IsAdmin(context),
-        TimeZone = scheduling.TimeZoneId
+        TimeZone = scheduling.TimeZoneId,
+        IsPublicDemo = publicDemo,
+        DemoExitUrl = publicDemo ? productionUrl : null
     };
 
     return Results.Ok(result);
@@ -744,7 +886,9 @@ api.MapPost("/profile", async (HttpContext context, AppDbContext db) =>
         FirstName = user.FirstName,
         LastName = user.LastName,
         IsAdmin = IsAdmin(context),
-        TimeZone = scheduling.TimeZoneId
+        TimeZone = scheduling.TimeZoneId,
+        IsPublicDemo = publicDemo,
+        DemoExitUrl = publicDemo ? productionUrl : null
     };
 
     return Results.Ok(result);
@@ -755,7 +899,7 @@ api.MapPost("/profile", async (HttpContext context, AppDbContext db) =>
 
 api.MapGet("/users", async (HttpContext context, AppDbContext db) =>
 {
-    if (!CanManageAccounts(context)) return AdminRequired(context);
+    if (publicDemo || !CanManageAccounts(context)) return AdminRequired(context);
 
     var users = await db.Users.ToListAsync();
     return Results.Ok(users);
@@ -763,7 +907,7 @@ api.MapGet("/users", async (HttpContext context, AppDbContext db) =>
 
 api.MapPut("/users/{id}", async (int id, HttpContext context, User updatedUser, AppDbContext db) =>
 {
-    if (!CanManageAccounts(context)) return AdminRequired(context);
+    if (publicDemo || !CanManageAccounts(context)) return AdminRequired(context);
 
     var user = await db.Users.FindAsync(id);
     if (user == null)
@@ -781,7 +925,7 @@ api.MapPut("/users/{id}", async (int id, HttpContext context, User updatedUser, 
 
 api.MapPost("/users/cancel", (HttpContext context) =>
 {
-    if (!CanManageAccounts(context)) return AdminRequired(context);
+    if (publicDemo || !CanManageAccounts(context)) return AdminRequired(context);
 
     // Logic to handle cancel operation
     return Results.Ok("Operation canceled.");
