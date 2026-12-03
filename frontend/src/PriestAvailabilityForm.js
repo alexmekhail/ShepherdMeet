@@ -53,7 +53,7 @@ export default function PriestAvailabilityForm({ profile }) {
 
   const daySlots = (slots || []).filter((slot) => slot.startDate === date);
   return <>
-    <header className="page-heading"><div><h1>Manage availability</h1><p>Set appointment hours and days off for Father Danial.</p></div></header>
+    <header className="page-heading"><div><h1>Manage availability</h1><p>{profile.isPublicDemo ? 'Set fictional appointment hours and days off.' : 'Set appointment hours and days off for Father Danial.'}</p></div></header>
     <div className="booking-layout">
       <section className="panel">
         <h2>Update the schedule</h2>

@@ -15,6 +15,7 @@ const App = () => {
   const navigate = useNavigate();
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [profile, setProfile] = useState(null);
+  const [workspaceVersion, setWorkspaceVersion] = useState(0);
   const [loading, setLoading] = useState(true);
   // Render's free tier spins the API down after 15 minutes idle; the first
   // request can take ~a minute to wake it back up. Show a notice once the
@@ -76,22 +77,37 @@ const App = () => {
     navigate('/', { replace: true });
   };
 
+  useEffect(() => {
+    if (!profile?.isPublicDemo) return;
+    function expire() {
+      setIsAuthenticated(false);
+      setProfile(null);
+      navigate('/', { replace: true });
+    }
+    window.addEventListener('shepherdmeet:unauthorized', expire);
+    return () => window.removeEventListener('shepherdmeet:unauthorized', expire);
+  }, [profile, navigate]);
+
   const isAdmin = profile?.isAdmin === true;
 
   return (
     <div className="workspace">
       <a className="skip-link" href="#main-content">Skip to content</a>
-      <WorkspaceHeader profile={isAuthenticated ? profile : null} onSignOut={handleSignOut} />
+      <WorkspaceHeader profile={isAuthenticated ? profile : null} onSignOut={handleSignOut}
+        onReset={() => {
+          setWorkspaceVersion((version) => version + 1);
+          navigate('/', { replace: true });
+        }} />
       <main id="main-content" className="workspace-main" tabIndex={-1}>
         {loading ? <div className="loading-view" role="status">
           <p>Loading ShepherdMeet…</p>
           {waking && <p className="muted">The server is waking up. This can take up to a minute.</p>}
-        </div> : !isAuthenticated ? <Login onAuthenticated={handleAuthenticated} /> : <Routes>
+        </div> : !isAuthenticated ? <Login onAuthenticated={handleAuthenticated} /> : <Routes key={workspaceVersion}>
           <Route path="/" element={<Dashboard profile={profile} />} />
           <Route path="/availability" element={isAdmin ? <PriestAvailabilityForm profile={profile} /> : <Navigate to="/" replace />} />
           <Route path="/book" element={isAdmin ? <Navigate to="/" replace /> : <UserForm profile={profile} />} />
           <Route path="/confirmation" element={isAdmin ? <Navigate to="/" replace /> : <ConfirmationPage profile={profile} />} />
-          <Route path="/confirmed" element={<AppointmentConfirmed />} />
+          <Route path="/confirmed" element={<AppointmentConfirmed profile={profile} />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>}
       </main>

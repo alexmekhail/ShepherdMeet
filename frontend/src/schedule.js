@@ -22,6 +22,7 @@ export const churchToday = (zone, now = new Date()) => {
 export async function api(path, options) {
   const response = await fetch(API_URL + path, { ...options, credentials: 'include' });
   if (!response.ok) {
+    if (response.status === 401) window.dispatchEvent(new Event('shepherdmeet:unauthorized'));
     const body = await response.json().catch(() => null);
     throw new Error(body?.detail || (response.status === 409
       ? 'This time is no longer available. Pick another time from the calendar.'

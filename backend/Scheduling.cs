@@ -71,7 +71,10 @@ internal sealed class Scheduling(string timeZoneId)
         var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellation);
         try
         {
-            await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(163685412, 1)", cancellation);
+            var searchPath = new Npgsql.NpgsqlConnectionStringBuilder(db.Database.GetConnectionString()).SearchPath;
+            var lockId = searchPath?.StartsWith("demo_workspace_", StringComparison.Ordinal) == true
+                && int.TryParse(searchPath["demo_workspace_".Length..], out var slot) ? 100 + slot : 1;
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(163685412, {lockId})", cancellation);
             return transaction;
         }
         catch

@@ -25,3 +25,17 @@
 .gsi-material-button-content-wrapper { display: flex; align-items: center; justify-content: center; gap: .65rem; }
 .demo-section { display: grid; gap: .5rem; }
 .demo-divider { color: var(--text-secondary); font-size: .875rem; }
+
+.login-with-demo { width: min(100%, 44rem); }
+.login-with-demo .gsi-material-button { width: min(100%, 21.5rem); justify-self: center; }
+.demo-section { border-top: 1px solid var(--border-color); padding-top: 1rem; }
+.demo-section h2, .demo-section p, .demo-card h3 { margin: 0; }
+.demo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; margin-block: .5rem; }
+.demo-card { display: grid; grid-template-rows: auto 1fr auto; gap: .65rem; padding: 1rem; border: 1px solid var(--border-color); border-radius: .65rem; text-align: left; }
+.demo-card h3 { font-size: 1rem; }
+.demo-card p { color: var(--text-secondary); }
+.demo-card .demo-button { display: grid; place-items: center; text-align: center; text-decoration: none; }
+@media (max-width: 600px) {
+  .login-with-demo { padding: 1rem; }
+  .demo-grid { grid-template-columns: 1fr; }
+}
