@@ -1,6 +1,8 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.AspNetCore.Authentication;
 using MinimalApiProject.Models;
 using Npgsql;
@@ -24,7 +26,33 @@ internal sealed class DemoWorkspaces(string connectionString)
             throw new InvalidOperationException("A valid demo workspace lease is required.");
         var schema = Schema(slot);
         var connection = new NpgsqlConnectionStringBuilder(connectionString) { SearchPath = schema };
-        options.UseNpgsql(connection.ConnectionString, npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory", schema));
+        options.UseNpgsql(connection.ConnectionString, npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory", schema))
+            .AddInterceptors(new WorkspaceSearchPath(schema));
+    }
+
+    private sealed class WorkspaceSearchPath(string schema) : DbConnectionInterceptor
+    {
+        // A managed PostgreSQL proxy can discard search_path in the startup packet.
+        public override void ConnectionOpened(DbConnection connection, ConnectionEndEventData eventData)
+        {
+            using var command = SelectSchema(connection);
+            command.ExecuteNonQuery();
+        }
+
+        public override async Task ConnectionOpenedAsync(DbConnection connection, ConnectionEndEventData eventData,
+            CancellationToken cancellationToken = default)
+        {
+            await using var command = SelectSchema(connection);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        private NpgsqlCommand SelectSchema(DbConnection connection)
+        {
+            var command = new NpgsqlCommand("SELECT pg_catalog.set_config('search_path', @schema, false)",
+                (NpgsqlConnection)connection);
+            command.Parameters.AddWithValue("schema", schema);
+            return command;
+        }
     }
 
     private AppDbContext Workspace(int slot)
@@ -275,4 +303,10 @@ public sealed class DemoKeyContext(DbContextOptions<DemoKeyContext> options)
     : DbContext(options), Microsoft.AspNetCore.DataProtection.EntityFrameworkCore.IDataProtectionKeyContext
 {
     public DbSet<Microsoft.AspNetCore.DataProtection.EntityFrameworkCore.DataProtectionKey> DataProtectionKeys => Set<Microsoft.AspNetCore.DataProtection.EntityFrameworkCore.DataProtectionKey>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Microsoft.AspNetCore.DataProtection.EntityFrameworkCore.DataProtectionKey>()
+            .ToTable("DataProtectionKeys", "demo_control");
+    }
 }
