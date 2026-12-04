@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" width="72" alt="ShepherdMeet logo">
+
 # ShepherdMeet
 
 ShepherdMeet helps parishioners find and book a 30-minute meeting with their
@@ -6,15 +8,16 @@ exceptions. The API resolves bookings against the current schedule and
 PostgreSQL enforces that appointments cannot overlap, even when requests reach
 different API instances.
 
-[Open the live church application](https://shepherdmeet.vercel.app/) · [Run the recruiter demo locally](#local-public-demo)
+[Open the live app and demo](https://shepherdmeet.vercel.app/)
 
-The hosted church application uses Google sign-in. The account-free recruiter
-demo in this branch is available locally and requires a dedicated deployment
-before it can be offered publicly.
+The church application uses Google sign-in. Anyone can try it without an account
+from the same sign-in page with **Explore as Parishioner** or
+**Explore as Administrator**. Demo activity uses fictional data in a separate
+database, isolated from real appointments.
 
 ## Recruiter demo
 
-1. Open the demo sign-in screen and choose **Explore as Parishioner**.
+1. Open [shepherdmeet.vercel.app](https://shepherdmeet.vercel.app/) and choose **Explore as Parishioner**.
 2. Open **Book a meeting**, choose an available time, and confirm. The
    **Appointments** page shows the new booking alongside seeded upcoming
    and past appointments. You can cancel the booking there.
@@ -177,7 +180,7 @@ npm ci
 npm start
 ```
 
-### Local public demo
+### Run the demo locally
 
 Use a second, empty local database. In the API terminal:
 
@@ -263,29 +266,11 @@ CI=true REACT_APP_API_URL=/api npm run build
 Frontend tests cover booking, theme preference, both demo cards, pending and
 failed sign-in, reset, and exit.
 
-## Deployment checklist
+## Deployment
 
-- [ ] Create a separate demo project and an empty PostgreSQL database with a
-  dedicated credential that has no access to the church database. Confirm the
-  demo project has no church secrets or integration credentials.
-- [ ] Set the demo settings above. Use HTTPS and same-origin frontend/API routing.
-  Provision workspace schemas with `dotnet ShepherdMeet.dll --provision-demo`
-  against the dedicated database before serving demo traffic. Run future demo
-  schema provisioning with demo traffic disabled.
-- [ ] Deploy both containers to the demo project. Check `/api/health` and
-  `/api/auth/options`, then start both roles. Verify booking, cancellation,
-  an availability edit, reset, exit, cookie scoping, and workspace independence.
-- [ ] Deploy the church frontend and backend together. Set `Demo__PublicUrl`
-  only after the demo checks pass. Verify production Google sign-in and make
-  sure demo cookies do not authenticate on the church origin.
-- [ ] To disable public entry, remove `Demo__PublicUrl` from the church
-  deployment and disable access to the demo deployment. Removing the links
-  alone leaves the demo origin reachable directly.
-
-This change adds no church database migration. Existing church deployments
-still need the repository's migrations, including
-`20261127180000_ProtectAppointmentSlots`. Apply those explicitly with
-`dotnet ShepherdMeet.dll --migrate` under the existing rollout procedure.
+The demo runs against its own database, isolated from church data. See the
+[demo deployment checklist](docs/deployment-checklist.md) for rollout and
+rollback steps.
 
 ## Known limitations
 
@@ -297,6 +282,3 @@ still need the repository's migrations, including
   recreate the slot automatically.
 - The demo pool supports up to 16 active visitors. Reset restores the current
   role's fixtures and keeps the same lease expiry and mutation budget.
-- The demo has been exercised locally. A hosted demo, production Google
-  sign-in and deployment-specific cookie behavior still require verification
-  during rollout.
